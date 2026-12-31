@@ -1,84 +1,102 @@
-# OpenWrt / Mainline Linux Porting for Iskratel Innbox E70
+# OpenWrt / Mainline Linux 6.6 Port for Iskratel Innbox E70
 
-This repository documents the hardware reverse-engineering and mainline Linux / OpenWrt porting effort for the **Iskratel Innbox E70** wireless router (based on the **HiSilicon Hi5610 / Triductor VSPM340** SoC, SDK branch `hsan_v307`).
+Mainline **Linux 6.6.166** and **OpenWrt** porting project for the **Iskratel Innbox E70** router built on the **HiSilicon Hi5610 / Triductor VSPM340** SoC (`chip_id = 0x56102110`, SDK branch `hsan_v307`).
 
-> **Warning:** This is an active work-in-progress research project. There are currently **no ready-to-flash OpenWrt firmware images**. Flashing experimental kernels directly to NAND without a full flash backup and UART access can brick your device.
+> **Warning:** Active hardware research repository. No ready-to-flash OpenWrt images are available yet. Always keep a full NAND dump and UART console before writing to flash.
 
 ## Porting Status
 
-* **Bootloader (`Hi-Boot V1.5.7`):** Unlocked (`NONSEC` mode), accessible via UART (`Ctrl+C`), supports `tftp`, `bootm`, `go`.
-* **CPU (`ARMv7 Cortex-A9`):** Dual-core (`Chip_id: 0x56102110`), 1795.68 BogoMIPS per core.
-* **RAM (`128 MB DDR`):** Linux usable RAM mapped at `0x81200000 - 0x87ffffff` (110 MB).
-* **Serial (`UART`):** Active console on `ttyAMA1` (`0x1010f000`), `115200 8N1`.
-* **Mainline Kernel Bring-up (`Linux 6.6`):** Building minimal `uImage` with `CONFIG_DEBUG_LL` & `EARLY_PRINTK` for TFTP RAM testing.
-* **NAND Flash (`Winbond 128 MiB`):** `TRID Nand Flash Controller V600` (`0x10a30000`, `0x20000000`).
-* **Ethernet / Switch:** MMIO base addresses mapped from `hi_keth.ko`, `hi_kmdio.ko`, and `hi_sdk_l0.ko`.
-* **Wi-Fi 2.4 GHz (`MT7603EN`):** Supported via mainline `mt7603e` once PCIe1 (`0x58000000`) is initialized.
-* **Wi-Fi 5 GHz (`MT7612EN / MT7662E`):** Supported via mainline `mt76x2e` once PCIe0 (`0x40000000`) is initialized.
-* **USB 3.0 (`xHCI`):** Mapped at `0x10a50000`, IRQ 71 (`generic-xhci`).
+- **Bootloader (`Hi-Boot V1.5.7`):** Unlocked (`NONSEC`), `Ctrl+C` UART prompt (`hi #`), supports `tftp`, `bootm`, `md`.
+- **CPU & RAM:** ARMv7-A (`0x56102110`), 128 MB DDR (`0x81200000 - 0x87ffffff` usable by Linux, `0xC0000000` uncached alias in Hi-Boot).
+- **Mainline Linux 6.6.166:** Boots to BusyBox `initramfs` (`CONFIG_ARM_APPENDED_DTB=y`, `clk_ignore_unused`).
+- **Interrupts & Timers:** ARM GICv2 (`CBAR = 0x10180000`), SP804 timer (`IRQ 115`), and CRG watchdog (`0x1488006c`, `reboot -f` working).
+- **Serial Console:** Active `dw-apb-uart` on `0x1010f000` (`115200 8N1`, `IRQ 78`).
+- **MDIO & 5-Port GbE PHY:** Internal MDIO (`0x14380000`) initialized, 9980-word PHY patch loaded, 1000 Mbps Full Duplex physical link confirmed (`eth0.4` / LAN3).
+- **Ethernet DMA (`0x10a70000`) & CFE Switch:** Custom `hi5610_eth` driver in progress; 256-entry TX/RX rings (`0xC000 | len` TX flags, `0x8000` RX flags), `IRQ 120`/`121` wired.
+- **NAND, Wi-Fi & USB 3.0:** Planned after completing Ethernet packet forwarding (`hi_nfc` at `0x10a30000`, `MT7603E`/`MT7662E` over PCIe, `xhci` at `0x10a50000`).
 
-## MMIO Address Map (Kernel + Reverse-Engineered `.ko` Modules)
+## Hardware MMIO & Interrupt Map
 
-### Core Peripherals (`/proc/iomem`)
-* `0x1010e000 - 0x1010efff`: `uart-dw` (`ttyAMA0`, IRQ 77)
-* `0x1010f000 - 0x1010ffff`: `uart-dw` (`ttyAMA1` active console, IRQ 78)
-* `0x10a30000 - 0x10a30100`: `hi_nfc` (NAND Flash Controller registers)
-* `0x10a50000 - 0x10a5ffff`: `hiusb3.0` (`xhci-hcd`, IRQ 71)
-* `0x20000000 - 0x20002400`: `hi_nfc` (NAND Flash Controller buffer/data window)
-* `0x40000000 - 0x409fffff`: `PCIE0` memory space (5 GHz Wi-Fi `MT7662E`, IRQ 91)
-* `0x58000000 - 0x589fffff`: `PCIE1` memory space (2.4 GHz Wi-Fi `MT7603E`, IRQ 95)
-* `0x81200000 - 0x87ffffff`: System RAM (`Kernel text` at `0x81224000`)
+### Core Peripherals
+- `0x1010e000` / `0x1010f000`: DesignWare UART0 & active console UART1 (`115200 8N1`).
+- `0x10180000`: ARM GICv2 (`0x10181000` Distributor, `0x10182000` CPU Interface).
+- `0x10a30000` & `0x20000000`: NAND Flash Controller registers and data window.
+- `0x10a50000`: USB 3.0 xHCI host controller.
+- `0x40000000` & `0x58000000`: PCIe0 (`MT7662E` 5 GHz) and PCIe1 (`MT7603E` 2.4 GHz) memory windows.
+- `0x81200000 - 0x87ffffff`: Usable Linux System RAM (kernel entry at `0x81208000`).
 
-### Reverse-Engineered Network & SoC Registers (`hi_keth.ko`, `hi_kmdio.ko`, `hi_sdk_l0.ko`)
-* `0x10a70000` (size `0x3cc`): Ethernet MAC / DMA engine (`hi_eth_drv_init`, CRG reset ID `0x21`, IRQs `120` & `121` for `eth0-vp0/vp1`).
-* `0x11001000 - 0x11381000`: System control, pinmux, and Clock/Reset Generator (CRG) blocks (`hi_kernel_sd56xx_map_init`).
-* `0x12000000 - 0x12506008`: Hardware Packet Engine / Queue Manager / Parser / Traffic Manager (`sd56xx`).
-* `0x14080000 - 0x14300400`: Embedded Ethernet Switch port blocks (6 ports spaced by `0x80000`: `0x14080000`, `0x14100000`, `0x14180000`, `0x14200000`, `0x14280000`, `0x14300000`).
-* `0x14380000` (size `0x14`): `MDIO0` bus controller (`hi_kernel_mdio_init`, enabled by writing `1` to offset `0x0`).
-* `0x14400000` (size `0x14`): `MDIO1` bus controller (`hi_kernel_mdio_init`, enabled by writing `1` to offset `0x0`).
+### Reverse-Engineered Network, CRG & Switch Registers
+- `0x10a60000`: Switch-to-DMA bridge control block.
+- `0x10a70000` (`size 0x3cc`): Ethernet DMA engine (`0x08` `DMA_CTRL = 0x000fffff`, `0x10 = 0x0000ff00`, `0x14 = 0x1`, `0x1c..0x58` RX/TX IRQ masks, `0x100..0x170` 8 RX rings, `0x200` + `0x250..0x2b0` 8 TX rings).
+- `0x11000000 - 0x12506008`: CFE Packet Engine, indirect table window (`0x1120004c`), and L2/VLAN hardware tables.
+- `0x14080000 - 0x14300400`: Six switch MAC port blocks (stride `0x80000`).
+- `0x14380000` / `0x14400000`: Internal MDIO0 & MDIO1 controllers (5-port GbE PHY at addresses `1..5`).
+- `0x14880000`: CRG Clock & Reset (`0x2c` bits 26–27 PHY reset `0=assert`/`1=run`, `0x30` bit 1 DMA reset, `0x6c` Watchdog).
 
-### Interrupts (`ARM GIC`)
-* `66-68`: L2 Cache Controller (`L2 com`, `L2 chk0`, `L2 chk1`)
-* `71`: `xhci-hcd:usb1` (USB 3.0)
-* `78`: `uart-dw` (`ttyAMA1` serial console)
-* `79`: `vspm3xx System Timer Tick, Free Timer, watchdog`
-* `91`: `rai0` (PCIe0 / MT7662E 5 GHz Wi-Fi)
-* `95`: `ra0` (PCIe1 / MT7603E 2.4 GHz Wi-Fi)
-* `115-116`: `arm_10ms_int1`, `arm_10ms_int0`
-* `120-121`: `eth0-vp0`, `eth0-vp1` (Ethernet MAC/DMA)
-* `150`: `ipcdrv` (DSP IPC)
-* `152`: `hi_dying_gasp`
+### GIC Interrupt Numbers
+- `66-68`: L2 Cache controller
+- `71`: USB 3.0 xHCI
+- `77-78`: UART0 & console UART1
+- `79` & `115-116`: System timers & Watchdog
+- `91` & `95`: PCIe0 (5 GHz Wi-Fi) & PCIe1 (2.4 GHz Wi-Fi)
+- `120-121`: Ethernet DMA RX0..3 & RX4..7
+- `150` & `152`: Voice DSP IPC & Dying Gasp
 
-## NAND Partition Layout (`128 MiB`)
+## DMA Descriptor Layout & Switch VLANs
 
-* `mtd0` (`0x00480000`, 42 MB): `rootfs` (JFFS2)
-* `mtd1` (`0x00000000`, 128 MB): `all` (Full NAND image)
-* `mtd2` (`0x07b00000`, 1 MB): `config` (NVRAM)
-* `mtd3` (`0x07c00000`, 512 KB): `equip` (Factory MACs & S/N)
-* `mtd4` (`0x07d80000`, 512 KB): `upgflag` (Boot state)
-* `mtd5` (`0x00000000`, 512 KB): `blrom` (BootROM + Hi-Boot)
-* `mtd6` (`0x00080000`, 512 KB): `rootfstag` (Image header / CRC)
-* `mtd7` (`0x05b80000`, 1 MB): `reserved`
-* `mtd8` (`0x00000000`, 128 MB): `html`
-* `mtd9` (`0x07c80000`, 1 MB): `wlanrf` (Wi-Fi RF EEPROM)
-* `mtd10` (`0x00180000`, 3 MB): `kernel` (Primary `uImage`)
-* `mtd11` (`0x02e80000`, 3 MB): `kernelbak` (Backup `uImage`)
+### 16-Byte DMA Descriptor
+Rings live in coherent DDR and pass direct physical addresses (`0x8xxxxxxx`, without the `0xC0000000` uncached offset):
 
-## UART & TFTP Boot Workflow
+```c
+struct hi_hw_desc {
+    __le16 len_flags;   /* TX: 0xC000 | len (OWN + FIRST/LAST); RX: 0x8000 (OWN) */
+    __le16 reserved;
+    __le32 buf_dma;     /* Physical DDR buffer pointer (0x8xxxxxxx) */
+    __le32 word2;
+    __le32 word3;
+} __packed __aligned(16);
+```
 
-* **Serial:** `115200` baud, `8N1`, `3.3V` TTL (do **not** connect VCC). Press `Ctrl+C` at power-on to enter `hi #`.
-* **Default Network:** Router `192.168.1.1`, TFTP Server `192.168.1.10` (disable TFTP option negotiation on server).
-* **Load to RAM:**
-  ```text
-  hi # tftp 0xc3000000 uImage
-  hi # bootm 0xc3000000
-  ```
+### Internal Switch Port VLANs (802.1Q)
+
+Stock firmware separates switch ports using internal 0x8100 VLAN tags:
+• eth0.1 (phyport 8): WAN
+• eth0.2 (phyport 9, VID 2): LAN1
+• eth0.3 (phyport 10, VID 3): LAN2
+• eth0.4 (phyport 11, VID 4, phyid 0x2): LAN3 (default Hi-Boot TFTP port)
+• eth0.5 (phyport 12, VID 5): LAN4
+
+## NAND Flash Partition Map (128 MiB Winbond)
+
+12 total MTD partitions (mtd0..mtd11) spanning the 128 MiB chip:
+• mtd5 (0x00000000, 512 KB): BootROM & Hi-Boot
+• mtd10 / mtd11 (0x00180000 / 0x02e80000, 3 MB each): Primary & backup uImage kernels
+• mtd0 (0x00480000, 42 MB): Stock JFFS2 rootfs
+• Remaining partitions (mtd2, mtd3, mtd4, mtd6, mtd7, mtd9): NVRAM config, factory MAC/serials (equip), boot flags, image tags, and Wi-Fi RF calibration (wlanrf)
+
+## Build & UART / TFTP Boot Workflow
+
+### 1. Build Kernel & Appended DTB (`uImage`)
+```bash
+make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) Image dtbs
+cat arch/arm/boot/Image arch/arm/boot/dts/hi5610-innbox-e70.dtb > Image-dtb
+mkimage -A arm -O linux -T kernel -C none \
+    -a 0x81208000 -e 0x81208000 \
+    -n "OpenWrt Hi5610" \
+    -d Image-dtb uImage
+```
+### 2. Boot via `Hi-Boot` TFTP
+- **Serial:** `115200 8N1`, 3.3V TTL (press `Ctrl+C` at power-on to enter `hi #`).
+- **Network:** Connect PC to **LAN3** (`eth0.4`), set PC static IP to `192.168.1.10/24` (router IP is `192.168.1.1`), disable TFTP option negotiation on the server.
+- **Load & Run in RAM:**
+  - `hi # tftp 0xc3000000 uImage`
+  - `hi # bootm 0xc3000000`
 
 ## Roadmap
 
-1. **[Done]** Dump NAND partitions and extract stock kernel modules.
-2. **[Done]** Establish UART console and TFTP RAM boot workflow.
-3. **[Done]** Map Ethernet (`0x10a70000`), Switch (`0x14080000..0x14300000`), and MDIO (`0x14380000`/`0x14400000`) base registers from `.ko` modules.
-4. **[In Progress]** Boot minimal mainline Linux `6.6` `uImage` with `CONFIG_DEBUG_LL` & `CONFIG_EARLY_PRINTK` (`0x1010f000`) via TFTP.
-5. **[TODO]** Extract ARM GIC and System Timer base addresses from stock `vmlinux` (`mtd10_kernel.bin`) and complete `hi5610-iskratel-innbox-e70.dts`.
-6. **[TODO]** Bring up `initramfs` shell, USB 3.0 (`xhci`), PCIe (`mt76`), and mainline Ethernet driver.
+1. **[Done]** Dump NAND partitions, unpack `Hi-Boot V1.5.7`, and extract stock kernel modules.
+2. **[Done]** Extract ARM GICv2 (`0x10180000`) and SP804 Timer bases from stock `vmlinux` and create `hi5610-innbox-e70.dts`.
+3. **[Done]** Boot Linux 6.6.166 `uImage` (`CONFIG_ARM_APPENDED_DTB=y`, `clk_ignore_unused`) with BusyBox `initramfs` and working `reboot -f` watchdog.
+4. **[Done]** Reverse-engineer MDIO (`0x14380000`), load 9980-word PHY patch, and bring up 1000 Mbps Full Duplex physical link.
+5. **[In Progress]** Complete TX/RX packet flow in `hi5610_eth.c` (`0x10a70000` DMA + CFE switch forwarding).
+6. **[TODO]** Enable NAND Flash (`0x10a30000`), PCIe (`MT7603E` / `MT7662E`), and USB 3.0 (`0x10a50000`), and build a full OpenWrt rootfs image.
