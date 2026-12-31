@@ -1,0 +1,166 @@
+#!/bin/sh
+nvram=`cat /etc/config/nvram`
+image_sign=`cat /etc/config/image_sign`
+case "$1" in
+start)
+echo "Mounting proc and var ..."
+mount -t ramfs ramfs /var
+mount -t proc none /proc
+mount -t sysfs sysfs /sys
+mkdir /var/dev
+cp -rf /dev/* /var/dev
+mount -t usbfs usbfs /proc/bus/usb
+mount -t tmpfs tmpfs /dev
+mv /var/dev/* /dev
+rm -rf /var/dev
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+#################triductor drv#######################
+echo "Loading TRID modules"
+insmod  /lib/ko/hi_kbasic.ko
+insmod  /lib/ko/hi_sdk_l0.ko
+insmod  /lib/ko/hi_sdk_l1.ko
+hi_cli /home/cli/api/srv/set_flowrange -v srvname qos start 384 stop 511
+hi_cli /home/cli/api/srv/set_flowrange -v srvname normal start 0 stop 383
+echo "1" >/proc/sys/net/ipv6/conf/default/disable_ipv6
+insmod  /lib/ko/kem.ko
+insmod  /lib/ko/hi_sdk_l2.ko
+insmod  /lib/ko/hi_kmisc.ko
+insmod  /lib/ko/hi_keth.ko
+insmod  /lib/ko/hi_kmdio.ko
+insmod  /lib/ko/hi_kphy.ko
+insmod  /lib/ko/hi_kphy_ar8035.ko
+insmod  /lib/ko/hi_sdk_l0_dump.ko
+insmod  /lib/ko/hi_kcfe_res.ko
+insmod  /lib/ko/hi_kcfe_srv_mark.ko
+insmod  /lib/ko/hi_kcfe_srv_qos.ko
+insmod  /lib/ko/hi_kcfe_fw_deliver.ko
+insmod  /lib/ko/hi_kcfe_sw_normal.ko
+insmod  /lib/ko/hi_kcfe_sw_mc.ko
+insmod  /lib/ko/hi_kcfe_lrn_br.ko
+insmod  /lib/ko/hi_kcfe_lrn_napt.ko
+insmod  /lib/ko/hi_kcfe_lrn_mc.ko
+insmod  /lib/ko/hi_kcfe_lrn_rt.ko
+insmod  /lib/ko/hi_kcfe_lrn_tnl.ko
+insmod  /lib/ko/hi_ksci.ko
+insmod  /lib/ko/hi_kgpio.ko
+insmod  /lib/ko/hi_kport.ko
+insmod  /lib/ko/hi_kefuse.ko
+insmod  /lib/ko/hi_kpower.ko
+insmod  /lib/ko/hi_kdying_gasp.ko
+hi_cli /home/cli/api/ecs/gpio/writebit -v gpio 82 level 0
+hi_cli /home/cli/api/ecs/gpio/writebit -v gpio 95 level 0
+hi_xpon
+hi_cli /home/cli/api/intf/addroot -v fatherifname eth0 ifname eth0.2 porttype 1 phyport 9
+hi_cli /home/cli/api/intf/addroot -v fatherifname eth0 ifname eth0.3 porttype 1 phyport 10
+hi_cli /home/cli/api/intf/addroot -v fatherifname eth0 ifname eth0.4 porttype 1 phyport 11
+hi_cli /home/cli/api/intf/addroot -v fatherifname eth0 ifname eth0.5 porttype 1 phyport 12
+hi_cli /home/cli/api/intf/addroot -v fatherifname eth0 ifname nas0 porttype 2 phyport 0
+hi_cli /home/cli/api/intf/addroot -v fatherifname eth0 ifname nas1 porttype 2 phyport 8
+hi_cli /home/cli/diagnose/kmem/phymw -v addr 0x149001ac data 0x1003
+hi_cli /home/cli/diagnose/kmem/phymw -v addr 0x14900198 data 0x401
+hi_cli /home/cli/diagnose/kmem/phymw -v addr 0x10100178 data 0x201
+insmod /lib/ko/trigpio.ko
+insmod /lib/ko/phycallback.ko
+insmod /lib/ko/ipc_drvs.ko
+insmod /lib/ko/hi_kcfe_srv_ifwifi_rt5392.ko
+insmod /lib/ko/hi_khw.ko
+insmod /lib/ko/hi_kvoip.ko
+insmod /lib/ko/hi_kspi.ko
+insmod /lib/ko/hi_kslic.ko
+insmod /lib/ko/hi_kcfe_srv_accel.ko
+insmod /lib/ko/flow_accel.ko
+hi_cli /home/cli/api/ecs/port/patch_phy
+hi_cli /home/cli/api/ecs/mdio/write_exreg -v phy_addr 0x1 reg_addr 0x3183 data 0x1
+hi_cli /home/cli/debug/driver/kphy/power_up_all
+hi_cli /home/cli/diagnose/kmem/phymw -v addr 0x149001ac data 0x1003
+ifconfig eth0   up
+sleep 1
+hi_cli /home/cli/diagnose/kmem/phymw -v addr 0x1490018c data 0x2008
+hi_cli /home/cli/diagnose/kmem/phymw -v addr 0x149001a0 data 0x80002
+hi_cli /home/cli/debug/driver/kmdio/write_exreg -v phy_addr 0x1 reg_addr 0x1e50 data 0x41
+hi_cli /home/cli/debug/driver/kmdio/write_exreg -v phy_addr 0x2 reg_addr 0x1e50 data 0x41
+hi_cli /home/cli/debug/driver/kmdio/write_exreg -v phy_addr 0x3 reg_addr 0x1e50 data 0x41
+hi_cli /home/cli/debug/driver/kmdio/write_exreg -v phy_addr 0x4 reg_addr 0x1e50 data 0x41
+hi_cli /home/cli/debug/driver/kmdio/write_exreg -v phy_addr 0x5 reg_addr 0x1e50 data 0x41
+#####################################################
+mkdir -p /var/etc /var/log /var/run /var/state /var/tmp /var/etc/ppp /var/etc/config /var/dnrd /var/etc/iproute2 /var/tr069 /var/usbmnt
+echo -n > /var/etc/resolv.conf
+echo -n > /var/TZ
+echo "Starting udev..."
+udevd --daemon
+udevstart
+test -e $nvram || (echo "nvram MTD block is not ready !!!"; exit 1)
+echo "***************  |  SYS:001" > /var/log/messages
+echo "Start sysmgr ..." > /dev/console
+sysmgrd > /dev/console &
+sleep 1
+/etc/scripts/misc/profile.sh init
+rgdb -S /InternetGatewayDevice/WANDevice:1/WANConnectionDevice "t=254,ne=WANConnectionNumberOfEntries,hk=wan_conndev_object,et=5,mr=[1:]"
+rgdb -S /InternetGatewayDevice/WANDevice:2/WANConnectionDevice "t=254,ne=WANConnectionNumberOfEntries,hk=wan_conndev_object,et=5,mr=[1:]"
+/etc/templates/logs.sh with_klogd
+rgdb -i -s /runtime/function/wlan_11ac 1
+rgdb -i -s /runtime/function/3gwan 1
+rgdb -i -s /runtime/function/ethwan 1
+rgdb -s /app/iperf/lan_if ""
+rgdb -S /app/iperf "vs=/etc/templates/iperf.sh start"
+rgdb -i -s /runtime/function/telnetd 1
+rgdb -s /app/telnetd/lan_if ""
+rgdb -S /app/telnetd/ "vs=/etc/templates/telnetd.sh start"
+rgdb -s /app/ftpd/enable 0
+rgdb -S /app/ftpd/ "vs=/etc/templates/ftpd.sh start"
+KERNELVER=`cat /proc/version | scut -f 3`
+MPATH=/lib/modules/$KERNELVER
+echo "Loading drivers and kernel modules... "
+test -e $MPATH/extra/kem_drv.ko && insmod $MPATH/extra/kem_drv.ko
+test -e $MPATH/extra/passthrough.ko && insmod $MPATH/extra/passthrough.ko
+if [ "`rgdb -i -g /runtime/function/pmagent`" = "1" ]; then
+mknod /dev/pmagent c 243 0
+test -e /lib/pmagent_drv.ko && insmod /lib/pmagent_drv.ko
+fi
+if [ -f /lib/proc_drv.ko ]; then
+mknod /dev/drv_proc c 244 0
+insmod /lib/proc_drv.ko
+fi
+HOSTNAME=`rgdb -i -g /sys/hostname`
+if [ "$HOSTNAME" != "" ]; then
+[ ! -e /bin/hostname ] || hostname $HOSTNAME
+fi
+if [ -f /bin/swmdk ]; then
+swmdk &
+fi
+mkdir -p /var/spool/lpd/lp0
+/etc/scripts/layout.sh start
+echo "Start qos ..." > /dev/console
+/etc/templates/queue.sh start
+/etc/templates/class.sh start
+/etc/templates/policer.sh start
+hi_cli /home/cli/api/qos/set_pkt_pq -v type 2 enable 1 pq 0 loop_pq 0
+hi_cli /home/cli/api/qos/set_pkt_pq -v type 3 enable 1 pq 0 loop_pq 0
+hi_cli /home/cli/api/qos/set_pkt_pq -v type 4 enable 1 pq 0 loop_pq 0
+hi_cli /home/cli/api/qos/set_pkt_pq -v type 5 enable 1 pq 0 loop_pq 0
+hi_cli /home/cli/api/qos/set_pkt_pq -v type 6 enable 1 pq 0 loop_pq 0
+hi_cli /home/cli/api/qos/set_pkt_pq -v type 7 enable 1 pq 0 loop_pq 0
+hi_cli /home/cli/api/qos/set_pkt_pq -v type 8 enable 1 pq 0 loop_pq 0
+hi_cli /home/cli/api/qos/set_pkt_pq -v type 9 enable 1 pq 0 loop_pq 0
+echo 60   > /proc/sys/net/netfilter/nf_conntrack_tcp_timeout_time_wait
+echo 5    > /proc/sys/net/netfilter/nf_conntrack_tcp_timeout_close
+echo 600  > /proc/sys/net/netfilter/nf_conntrack_tcp_timeout_established
+echo 50   > /proc/sys/net/netfilter/nf_conntrack_generic_timeout
+echo 6 > /proc/sys/kernel/printk
+echo 1 > /proc/sys/net/netfilter/nf_conntrack_tcp_be_liberal
+echo 1 > /proc/irq/120/smp_affinity
+echo 1 > /proc/sys/net/ipv4/conf/all/arp_ignore
+rgdb -t memtimer:10:"/etc/templates/memfree.sh"
+echo "0" >/proc/sys/net/ipv6/conf/default/disable_ipv6
+;;
+stop)
+umount /tmp 2>/dev/null
+umount /proc 2>/dev/null
+umount /var 2>/dev/null
+/etc/templates/queue.sh stop
+/etc/templates/policer.sh stop
+/etc/templates/class.sh stop
+rgdb -k memtimer
+;;
+esac
